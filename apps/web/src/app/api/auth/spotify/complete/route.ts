@@ -3,11 +3,21 @@ import { proxyToWorker, SPOTIFY_SESSION_COOKIE } from '@/lib/worker-client';
 
 export const runtime = 'nodejs';
 
+function getPublicBaseUrl(req: NextRequest): string {
+  const fwdHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  const fwdProto = req.headers.get('x-forwarded-proto') || req.nextUrl.protocol.replace(':', '');
+  if (fwdHost) {
+    return `${fwdProto}://${fwdHost}`;
+  }
+  return req.nextUrl.origin;
+}
+
 export async function GET(req: NextRequest) {
   const handoff = req.nextUrl.searchParams.get('handoff') || '';
   const returnToParam = req.nextUrl.searchParams.get('returnTo') || '/';
   const safeReturnTo =
     returnToParam.startsWith('/') && !returnToParam.startsWith('//') ? returnToParam : '/';
+  const baseUrl = getPublicBaseUrl(req);
 
   try {
     const res = await proxyToWorker('/auth/spotify/handoff', {
@@ -19,7 +29,7 @@ export async function GET(req: NextRequest) {
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: 'Sessão inválida.' }));
       return NextResponse.redirect(
-        new URL(`/?spotifyError=${encodeURIComponent(err.error || 'Falha no login Spotify.')}`, req.url),
+        new URL(`/?spotifyError=${encodeURIComponent(err.error || 'Falha no login Spotify.')}`, baseUrl),
       );
     }
 
@@ -33,7 +43,7 @@ export async function GET(req: NextRequest) {
       req.nextUrl.protocol === 'https:' ||
       req.headers.get('x-forwarded-proto') === 'https';
 
-    const response = NextResponse.redirect(new URL(finalPath, req.url));
+    const response = NextResponse.redirect(new URL(finalPath, baseUrl));
     response.cookies.set(SPOTIFY_SESSION_COOKIE, data.sessionId, {
       httpOnly: true,
       sameSite: 'lax',
@@ -44,7 +54,7 @@ export async function GET(req: NextRequest) {
     return response;
   } catch {
     return NextResponse.redirect(
-      new URL('/?spotifyError=Erro+ao+finalizar+login+Spotify', req.url),
+      new URL('/?spotifyError=Erro+ao+finalizar+login+Spotify', baseUrl),
     );
   }
 }
