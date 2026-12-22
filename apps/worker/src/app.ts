@@ -29,6 +29,7 @@ import { getTempDirectories, safeUnlink } from './services/cleanup.js';
 import { DiagnosticsService } from './services/diagnostics.js';
 import { ConversionQueue } from './services/queue.js';
 import { SpotifyAuthService } from './services/spotify-auth.js';
+import { YouTubeStreamService } from './services/youtube-streams.js';
 import {
   uploadZipToAnonymousHost,
   writeZipArchiveToDisk,
@@ -68,8 +69,9 @@ export function createWorkerApp(config: WorkerConfig): AppContext {
   const dirs = getTempDirectories(config);
   const diagnostics = new DiagnosticsService();
   const authService = new SpotifyAuthService(config);
-  const queue = new ConversionQueue(config, diagnostics);
-  const analyzer = new LinkAnalyzerService(config, authService, diagnostics);
+  const youtubeStreams = new YouTubeStreamService(config, diagnostics);
+  const queue = new ConversionQueue(config, diagnostics, youtubeStreams);
+  const analyzer = new LinkAnalyzerService(config, authService, diagnostics, youtubeStreams);
 
   const allowedOriginsSet = new Set(
     config.corsOrigin

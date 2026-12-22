@@ -1096,7 +1096,10 @@ export function MusicFlowApp() {
   const isSingleMediaWithFormats =
     collection &&
     collection.items.length === 1 &&
-    (collection.items[0]?.availableFormats?.length ?? 0) > 0;
+    ((collection.items[0]?.availableFormats?.length ?? 0) > 0 ||
+      (collection.platform === 'youtube' &&
+        collection.resourceType !== 'playlist' &&
+        collection.resourceType !== 'music_playlist'));
 
   const platformBadgeLabel =
     detectedPlatform === 'spotify'

@@ -308,13 +308,11 @@ export async function muxToMp4(
   args.push(
     '-c:v',
     videoCodecCopy ? 'copy' : 'libx264',
+    ...(videoCodecCopy ? [] : ['-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p']),
     '-c:a',
     audioCodecCopy ? 'copy' : 'aac',
+    ...(audioCodecCopy ? [] : ['-b:a', '192k', '-ac', '2']),
   );
-
-  if (!audioCodecCopy) {
-    args.push('-b:a', '192k');
-  }
 
   args.push(
     '-movflags',
@@ -323,6 +321,7 @@ export async function muxToMp4(
     `title=${metadata.title}`,
     '-metadata',
     `artist=${metadata.artist}`,
+    ...(metadata.album ? ['-metadata', `album=${metadata.album}`] : []),
     '-progress',
     'pipe:1',
     '-nostats',

@@ -13,6 +13,7 @@ import type { DiagnosticsService } from './diagnostics.js';
 import { SpotifyService, type SpotifyAnalyzeOptions } from './spotify.js';
 import type { SpotifyAuthService } from './spotify-auth.js';
 import { YouTubeService } from './youtube.js';
+import type { YouTubeStreamService } from './youtube-streams.js';
 
 export class LinkAnalyzerService {
   private readonly spotify: SpotifyService;
@@ -22,9 +23,10 @@ export class LinkAnalyzerService {
     private readonly config: WorkerConfig,
     authService: SpotifyAuthService,
     diagnostics: DiagnosticsService,
+    youtubeStreams?: YouTubeStreamService,
   ) {
     this.spotify = new SpotifyService(config, authService, diagnostics);
-    this.youtube = new YouTubeService(config, diagnostics);
+    this.youtube = new YouTubeService(config, diagnostics, youtubeStreams);
   }
 
   async analyze(rawUrl: string, options: SpotifyAnalyzeOptions = {}): Promise<CollectionResult> {

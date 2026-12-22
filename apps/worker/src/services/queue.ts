@@ -66,8 +66,9 @@ export class ConversionQueue {
   constructor(
     private readonly config: WorkerConfig,
     private readonly diagnostics?: DiagnosticsService,
+    youtubeStreams?: YouTubeStreamService,
   ) {
-    this.youtubeStreams = new YouTubeStreamService(config, diagnostics);
+    this.youtubeStreams = youtubeStreams ?? new YouTubeStreamService(config, diagnostics);
   }
 
   startReaper(): void {
@@ -487,8 +488,16 @@ export class ConversionQueue {
         if (outputFormat === 'mp3' && !integrity.hasAudio) {
           throw new Error('Falha na verificação de integridade: MP3 sem trilha de áudio.');
         }
-        if (outputFormat === 'mp4' && !integrity.hasVideo) {
-          throw new Error('Falha na verificação de integridade: MP4 sem trilha de vídeo.');
+        if (outputFormat === 'mp4') {
+          if (!integrity.hasVideo) {
+            throw new Error('Falha na verificação de integridade: MP4 sem trilha de vídeo.');
+          }
+          if (
+            (rec.request.sourceType === 'youtube' || rec.request.sourceType === 'spotify_track') &&
+            !integrity.hasAudio
+          ) {
+            throw new Error('Falha na verificação de integridade: MP4 sem trilha de áudio.');
+          }
         }
 
         rec.outputPath = outputPath;
@@ -569,6 +578,16 @@ export class ConversionQueue {
       stageLabel: 'Obtendo áudio...',
     });
 
+    // Download optional cover art in parallel with the audio stream to reduce latency
+    const coverPromise: Promise<string | undefined> = rec.request.metadata.coverUrl
+      ? this.downloadOptionalCover(
+          rec.request.metadata.coverUrl,
+          scratchDir,
+          rec.job.id,
+          rec.abortController.signal,
+        )
+      : Promise.resolve(undefined);
+
     let dlResult;
     try {
       dlResult = await this.youtubeStreams.downloadFormatToFile({
@@ -594,32 +613,31 @@ export class ConversionQueue {
         },
       });
     } catch (err) {
+      const resolvedCover = await coverPromise.catch(() => undefined);
+      if (resolvedCover) scratchPaths.push(resolvedCover);
       if (rec.abortController.signal.aborted) throw new FFmpegCancelledError();
       if (err instanceof MediaHttpError) throw err;
       throw new TransientError((err as Error).message);
     }
 
+    const actualAudioPath = dlResult.filePath;
+    if (actualAudioPath !== rawAudioPath) {
+      scratchPaths.push(actualAudioPath);
+    }
+
+    const coverPath = await coverPromise.catch(() => undefined);
+    if (coverPath) scratchPaths.push(coverPath);
+
     let durationSeconds = rec.request.durationHintSeconds;
     let sourceBitrateKbps = dlResult.bitrateKbps;
 
-    if (!durationSeconds) {
-      const probe = await probeMedia(this.config, rawAudioPath);
+    if (!durationSeconds || !sourceBitrateKbps) {
+      const probe = await probeMedia(this.config, actualAudioPath);
       if (!probe.hasAudio) {
         throw new Error('Stream de áudio inválido.');
       }
-      durationSeconds = probe.durationSeconds;
-      sourceBitrateKbps = probe.sourceBitrateKbps ?? sourceBitrateKbps;
-    }
-
-    let coverPath: string | undefined;
-    if (rec.request.metadata.coverUrl) {
-      coverPath = await this.downloadOptionalCover(
-        rec.request.metadata.coverUrl,
-        scratchDir,
-        rec.job.id,
-        rec.abortController.signal,
-      );
-      if (coverPath) scratchPaths.push(coverPath);
+      durationSeconds = durationSeconds ?? probe.durationSeconds;
+      sourceBitrateKbps = sourceBitrateKbps ?? probe.sourceBitrateKbps;
     }
 
     this.updateJob(rec, {
@@ -631,7 +649,7 @@ export class ConversionQueue {
     });
 
     await convertToMp3(this.config, {
-      inputPath: rawAudioPath,
+      inputPath: actualAudioPath,
       outputPath,
       coverImagePath: coverPath,
       bitrate: rec.request.bitrate,
@@ -654,12 +672,14 @@ export class ConversionQueue {
 
   private async processYouTubeMp4(
     rec: InternalJobRecord,
-    _scratchDir: string,
+    scratchDir: string,
     outputPath: string,
-    _scratchPaths: string[],
+    scratchPaths: string[],
   ): Promise<void> {
     const resMatch = /(\d{3,4})p/.exec(rec.job.qualityLabel || '');
     const resolutionHeight = resMatch ? Number.parseInt(resMatch[1], 10) : 720;
+    const rawVideoPath = path.join(scratchDir, `${rec.job.id}-yt-raw.mp4`);
+    scratchPaths.push(rawVideoPath);
 
     this.updateJob(rec, {
       status: 'downloading',
@@ -677,19 +697,16 @@ export class ConversionQueue {
         itag: rec.request.videoItag,
         kind: 'video',
         resolutionHeight,
-        destPath: outputPath,
+        destPath: rawVideoPath,
         maxBytes: this.config.maxUploadBytes * 2,
         signal: rec.abortController.signal,
         onProgress: (dlPct) => {
-          const pct = Math.min(96, Math.max(5, Math.round(5 + dlPct * 0.91)));
+          const pct = Math.min(82, Math.max(5, Math.round(5 + dlPct * 0.77)));
           if (pct > rec.job.progress) {
             this.updateJob(rec, {
-              status: dlPct >= 95 ? 'converting' : 'downloading',
+              status: 'downloading',
               progress: pct,
-              stageLabel:
-                dlPct >= 95
-                  ? 'Finalizando MP4...'
-                  : `Baixando vídeo ${rec.job.qualityLabel} (${dlPct}%)...`,
+              stageLabel: `Baixando vídeo ${rec.job.qualityLabel} (${dlPct}%)...`,
             });
           }
         },
@@ -699,6 +716,71 @@ export class ConversionQueue {
       if (err instanceof MediaHttpError) throw err;
       throw new TransientError((err as Error).message);
     }
+
+    const probe = await probeMedia(this.config, rawVideoPath);
+    if (!probe.hasVideo) {
+      throw new Error('O stream baixado não contém trilha de vídeo.');
+    }
+
+    let separateAudioPath: string | undefined;
+    let separateAudioProbeCodec: string | undefined;
+    if (!probe.hasAudio) {
+      const rawAudioPath = path.join(scratchDir, `${rec.job.id}-yt-mux-audio.m4a`);
+      scratchPaths.push(rawAudioPath);
+      const audioDl = await this.youtubeStreams.downloadFormatToFile({
+        videoId: rec.request.youtubeVideoId,
+        searchQuery: rec.request.searchQuery,
+        expectedTitle: rec.request.metadata.title,
+        expectedArtist: rec.request.metadata.artist,
+        durationHintSeconds: rec.request.durationHintSeconds,
+        itag: rec.request.audioItag,
+        kind: 'audio',
+        destPath: rawAudioPath,
+        maxBytes: this.config.maxUploadBytes,
+        signal: rec.abortController.signal,
+      });
+      if (audioDl.filePath !== rawAudioPath) {
+        scratchPaths.push(audioDl.filePath);
+      }
+      const audioProbe = await probeMedia(this.config, audioDl.filePath);
+      if (!audioProbe.hasAudio) {
+        throw new Error('Não foi possível obter trilha de áudio para compor o MP4.');
+      }
+      separateAudioPath = audioDl.filePath;
+      separateAudioProbeCodec = audioProbe.codec;
+    }
+
+    this.updateJob(rec, {
+      status: 'converting',
+      progress: 85,
+      stageLabel: 'Finalizando MP4 compatível...',
+    });
+
+    const videoCodecCopy = probe.videoCodec === 'h264';
+    const audioCodecCopy = separateAudioPath
+      ? separateAudioProbeCodec === 'aac'
+      : probe.codec === 'aac';
+
+    await muxToMp4(this.config, {
+      videoPath: rawVideoPath,
+      audioPath: separateAudioPath,
+      outputPath,
+      metadata: rec.request.metadata,
+      durationSeconds: probe.durationSeconds ?? rec.request.durationHintSeconds,
+      videoCodecCopy,
+      audioCodecCopy,
+      signal: rec.abortController.signal,
+      onProgress: (pct) => {
+        const scaled = Math.min(98, Math.max(85, Math.round(85 + pct * 0.13)));
+        if (scaled > rec.job.progress) {
+          this.updateJob(rec, {
+            status: 'converting',
+            progress: scaled,
+            stageLabel: 'Finalizando MP4 compatível...',
+          });
+        }
+      },
+    });
   }
 
   private async processAuthorizedUrlMp4(

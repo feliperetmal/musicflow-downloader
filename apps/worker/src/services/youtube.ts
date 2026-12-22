@@ -50,8 +50,9 @@ export class YouTubeService {
   constructor(
     private readonly config: WorkerConfig,
     diagnostics?: DiagnosticsService,
+    streamService?: YouTubeStreamService,
   ) {
-    this.streamService = new YouTubeStreamService(config, diagnostics);
+    this.streamService = streamService ?? new YouTubeStreamService(config, diagnostics);
   }
 
   getStreamService(): YouTubeStreamService {

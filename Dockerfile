@@ -31,26 +31,34 @@ FROM node:20-bookworm-slim AS runner
 
 WORKDIR /app
 
-# Install system dependencies: FFmpeg, FFprobe, Python3, and curl
+# Install system dependencies: FFmpeg, FFprobe, Python3, pip, and curl
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     python3 \
+    python3-pip \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install latest yt-dlp binary
-RUN curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && \
-    chmod a+rx /usr/local/bin/yt-dlp
+# Install Deno JS runtime for yt-dlp EJS challenge solving
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
-# Verify binaries
+# Install latest yt-dlp[default] (includes yt-dlp-ejs, mutagen, websockets, pycryptodomex, brotli)
+RUN pip3 install --no-cache-dir --break-system-packages "yt-dlp[default]>=2026.12.12"
+
+# Verify binaries & runtimes
 RUN ffmpeg -version | head -n 1 && \
+    ffprobe -version | head -n 1 && \
     python3 --version && \
-    /usr/local/bin/yt-dlp --version
+    deno --version | head -n 1 && \
+    /usr/local/bin/yt-dlp --version && \
+    python3 -c "import yt_dlp_ejs; print('yt-dlp-ejs ok')"
 
 # Set environment (PORT=7860 is default for Hugging Face Spaces; Render overrides via PORT env var)
 ENV NODE_ENV=production \
     PORT=7860 \
+    HOME=/home/node \
+    XDG_CACHE_HOME=/home/node/.cache \
     FFMPEG_PATH=/usr/bin/ffmpeg \
     FFPROBE_PATH=/usr/bin/ffprobe \
     YTDLP_PATH=/usr/local/bin/yt-dlp \
@@ -68,8 +76,8 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/apps/worker/dist ./apps/worker/dist
 
-# Create temp working directory with write permissions for node user
-RUN mkdir -p /app/tmp/musicflow && chown -R node:node /app
+# Create temp & cache working directories with write permissions for node user
+RUN mkdir -p /app/tmp/musicflow /home/node/.cache && chown -R node:node /app /home/node
 
 USER node
 
