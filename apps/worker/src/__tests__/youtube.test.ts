@@ -57,22 +57,44 @@ describe('YouTube extraction helpers & BoundedTtlCache', () => {
     expect(unknownErr.message).not.toContain('Traceback');
   });
 
-  it('detects updated yt-dlp in worker app extractor status', async () => {
-    const config = loadConfig({
+  it('probes extractor status cleanly and respects explicit YTDLP_PATH binary', async () => {
+    // Wait up to 3s for default extractor probe; on CI (ubuntu-latest without yt-dlp) it degrades cleanly
+    const defaultConfig = loadConfig({
       ...process.env,
       WORKER_API_SECRET: 'test-secret',
     });
-    const ctx = createWorkerApp(config);
+    const defaultCtx = createWorkerApp(defaultConfig);
     try {
-      let status = ctx.queue.getYouTubeExtractorStatus();
+      let status = defaultCtx.queue.getYouTubeExtractorStatus();
       for (let i = 0; i < 30 && !status.ytDlpAvailable; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        status = ctx.queue.getYouTubeExtractorStatus();
+        status = defaultCtx.queue.getYouTubeExtractorStatus();
       }
-      expect(status.ytDlpAvailable).toBe(true);
-      expect(status.ytDlpVersion).toBeTruthy();
+      expect(typeof status.ytDlpAvailable).toBe('boolean');
+      if (status.ytDlpAvailable) {
+        expect(status.ytDlpVersion).toBeTruthy();
+      }
     } finally {
-      await ctx.queue.shutdown();
+      await defaultCtx.queue.shutdown();
+    }
+
+    // Verify deterministic detection when an explicit binary (node --version) is supplied via YTDLP_PATH
+    const explicitConfig = loadConfig({
+      ...process.env,
+      WORKER_API_SECRET: 'test-secret',
+      YTDLP_PATH: process.execPath,
+    });
+    const explicitCtx = createWorkerApp(explicitConfig);
+    try {
+      let explicitStatus = explicitCtx.queue.getYouTubeExtractorStatus();
+      for (let i = 0; i < 30 && !explicitStatus.ytDlpAvailable; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        explicitStatus = explicitCtx.queue.getYouTubeExtractorStatus();
+      }
+      expect(explicitStatus.ytDlpAvailable).toBe(true);
+      expect(explicitStatus.ytDlpVersion).toMatch(/^v\d+/);
+    } finally {
+      await explicitCtx.queue.shutdown();
     }
   });
 });
